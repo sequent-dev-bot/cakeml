@@ -21,7 +21,7 @@ exclude = ["candle/overloading",
 
 [dependencies.hol]
 git = "https://github.com/HOL-Theorem-Prover/HOL.git"
-rev = "1c803b0f5467e8cf6a50059620c49b2e4810ab6f"
+rev = "07f506c1fe2ddbc1f76473a7262cfdca5d9f21e3"
 
 [dependencies.holextra]
 from = "hol"
