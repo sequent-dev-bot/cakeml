@@ -90,10 +90,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/trial"
           nohup bash -c 'while :; do
-              printf "%s\t%s\t%s\t%s\t%s\n" "$(date -u +%FT%TZ)" \
+              printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$(date -u +%FT%TZ)" \
                 "$(awk "/MemAvailable/{print \$2}" /proc/meminfo)" \
                 "$(free -m | awk "/Mem:/{print \$3}")" \
                 "$(df -BM --output=used / | tail -1)" \
+                "$(cut -d" " -f1 /proc/loadavg)" \
                 "$(ps -eo rss=,comm= --sort=-rss | head -1)"
               sleep 30
             done' </dev/null > "$RUNNER_TEMP/trial/samples.tsv" 2> "$RUNNER_TEMP/trial/sampler.err" &
@@ -157,7 +158,7 @@ jobs:
           start=$(date +%s)
           status=0
           timeout --kill-after=60 "$budget" \
-            holbuild --cooperate-dir "$RUNNER_TEMP/cooperate" --verbose -j"$(nproc)" --max-heap 12000 \
+            holbuild --cooperate-dir "$RUNNER_TEMP/cooperate" --verbose -j2 --max-heap 12000 \
               build x64BootstrapTheory x64BootstrapProofTheory \
             2>&1 | tee "$RUNNER_TEMP/trial/build.log" || status=$?
           echo "build exit: $status, seconds: $(( $(date +%s) - start ))"
@@ -175,6 +176,7 @@ jobs:
             echo "min MemAvailable (kB): $(cut -s -f2 "$samples" | sort -n | head -1)"
             echo "max used (MiB): $(cut -s -f3 "$samples" | sort -n | tail -1)"
             echo "max disk used: $(cut -s -f4 "$samples" | sort -n | tail -1)"
+            echo "max 1-min load: $(cut -s -f5 "$samples" | sort -g | tail -1)"
           fi
           sudo dmesg | grep -i -E 'out of memory|oom' || echo "no OOM in dmesg"
           du -sh .holbuild .holbuild/* "$HOLBUILD_CACHE"/* 2>/dev/null || true
