@@ -145,6 +145,18 @@ jobs:
           du -sh .holbuild "$HOLBUILD_CACHE"/* 2>/dev/null || true
           df -h /
 
+      # Temporary timing probe: raise the budgets of the theories whose
+      # proof steps overran them on this runner, in the working copy only.
+      - name: Apply trial step budgets
+        run: |
+          sed -i '/^"semantics\/proofs\/evaluatePropsScript.sml" = /d' holbuild.toml
+          sed -i '/^\[build.theory_tactic_timeouts\]$/a\
+          "compiler/backend/semantics/flatSemScript.sml" = 10.0\
+          "semantics/proofs/evaluatePropsScript.sml" = 120.0\
+          "candle/standard/semantics/holLightConsistencyScript.sml" = 10.0\
+          "candle/prover/compute/compute_evalProofScript.sml" = 10.0' holbuild.toml
+          git diff holbuild.toml
+
       - name: Build x64 bootstrap theories
         id: build
         env:
@@ -203,5 +215,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: trial-logs-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/trial
+          path: |
+            ${{ runner.temp }}/trial
+            .holbuild/logs/current
           retention-days: 7
