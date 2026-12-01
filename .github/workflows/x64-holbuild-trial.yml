@@ -1,0 +1,205 @@
+name: x64 bootstrap holbuild trial
+
+# Experiment: can a standard GitHub-hosted runner build the x64 bootstrap
+# theories with holbuild, and does a saved holbuild cache make a rebuild
+# after a small proof edit fast?
+
+on:
+  push:
+    branches: [bot/opus/gha-x64-holbuild-cache]
+
+permissions:
+  contents: read
+
+env:
+  HOLBUILD_VERSION: v0.15.41
+  HOLBUILD_SHA256: c316f1498a48b2d7fa2a35ed0cbaa52ae0f1a0cf140fcf1bcd717b53f7accbff
+  POLYML_REPO: https://github.com/sequent-dev-bot/polyml.git
+  POLYML_TAG: v5.9.2-seq16
+  HOLBUILD_CACHE: /home/runner/.cache/holbuild
+
+jobs:
+  x64-bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Record runner
+        run: |
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "runner.name=${{ runner.name }}"
+          echo "hostname=$(hostname)"
+          echo "machine-id=$(cat /etc/machine-id)"
+          echo "boot-id=$(cat /proc/sys/kernel/random/boot_id)"
+          echo "image=$ImageOS $ImageVersion ${{ runner.arch }}"
+          nproc
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          free -m
+          df -h / "$HOME"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v6
+
+      - name: Read pins
+        id: pins
+        run: |
+          hol=$(sed -n '/^\[dependencies.hol\]/,/^\[/s/^rev = "\(.*\)"/\1/p' holbuild.toml)
+          poly=$(git ls-remote "$POLYML_REPO" "refs/tags/$POLYML_TAG" | cut -f1)
+          test -n "$hol" && test -n "$poly" && test -n "$ImageOS"
+          echo "CakeML $(git rev-parse HEAD), HOL $hol, Poly/ML $POLYML_TAG $poly, holbuild $HOLBUILD_VERSION"
+          scope="${{ runner.os }}-${{ runner.arch }}-$ImageOS-$poly-$HOLBUILD_VERSION-$hol"
+          echo "toolchain-key=cakeml-trial-toolchain-v1-$scope" >> "$GITHUB_OUTPUT"
+          echo "build-prefix=cakeml-x64-trial-v1-$scope-" >> "$GITHUB_OUTPUT"
+
+      - name: Install holbuild
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/HOL-Theorem-Prover/holbuild/releases/download/$HOLBUILD_VERSION/holbuild-$HOLBUILD_VERSION-linux-x86_64.tar.gz"
+          echo "$HOLBUILD_SHA256  holbuild-$HOLBUILD_VERSION-linux-x86_64.tar.gz" | sha256sum -c -
+          tar -xzf "holbuild-$HOLBUILD_VERSION-linux-x86_64.tar.gz"
+          echo "$RUNNER_TEMP/holbuild-$HOLBUILD_VERSION-linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "$HOME/polyml-install/bin" >> "$GITHUB_PATH"
+
+      # Poly/ML and the HOL toolchain depend only on the pins.
+      - name: Restore toolchain cache
+        id: toolchain-cache
+        uses: actions/cache/restore@v5
+        with:
+          key: ${{ steps.pins.outputs.toolchain-key }}
+          path: |
+            ~/polyml-install
+            ~/.cache/holbuild/hol-toolchains
+            ~/.cache/holbuild/git
+
+      - name: Build Poly/ML
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          start=$(date +%s)
+          git clone -b "$POLYML_TAG" --depth 1 "$POLYML_REPO" "$RUNNER_TEMP/polyml"
+          cd "$RUNNER_TEMP/polyml"
+          ./configure --prefix="$HOME/polyml-install"
+          make -j"$(nproc)"
+          make install
+          echo "Poly/ML build seconds: $(( $(date +%s) - start ))"
+
+      - name: Start resource sampler
+        run: |
+          mkdir -p "$RUNNER_TEMP/trial"
+          nohup bash -c 'while :; do
+              printf "%s\t%s\t%s\t%s\t%s\n" "$(date -u +%FT%TZ)" \
+                "$(awk "/MemAvailable/{print \$2}" /proc/meminfo)" \
+                "$(free -m | awk "/Mem:/{print \$3}")" \
+                "$(df -BM --output=used / | tail -1)" \
+                "$(ps -eo rss=,comm= --sort=-rss | head -1)"
+              sleep 30
+            done' </dev/null > "$RUNNER_TEMP/trial/samples.tsv" 2> "$RUNNER_TEMP/trial/sampler.err" &
+          echo $! > "$RUNNER_TEMP/sampler.pid"
+
+      - name: Build HOL
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          holbuild buildhol 2>&1 | tee "$RUNNER_TEMP/trial/buildhol.log"
+          echo "buildhol seconds: $(( $(date +%s) - start ))"
+
+      - name: Save toolchain cache
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.pins.outputs.toolchain-key }}
+          path: |
+            ~/polyml-install
+            ~/.cache/holbuild/hol-toolchains
+            ~/.cache/holbuild/git
+
+      # The project's .holbuild records what the last build produced, which
+      # holbuild's up-to-date check and local early cutoff compare against
+      # (the workspace path is the same on every run).  Checkpoint heaps,
+      # logs, locks, scratch and the user cache's copies of the outputs are
+      # left out.
+      - name: Restore build cache
+        id: build-cache
+        uses: actions/cache/restore@v5
+        with:
+          key: ${{ steps.pins.outputs.build-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.pins.outputs.build-prefix }}
+          path: |
+            .holbuild/obj
+            .holbuild/packages
+            .holbuild/dep
+            .holbuild/plan
+            .holbuild/extra-outputs
+            compiler/bootstrap/compilation/x64/cake.S
+            compiler/bootstrap/compilation/x64/config_enc_str.txt
+            ~/.cache/holbuild/theory-modules
+            ~/.cache/holbuild/analysis
+
+      - name: Cache state after restore
+        run: |
+          echo "restored build cache: ${{ steps.build-cache.outputs.cache-matched-key }}"
+          du -sh .holbuild "$HOLBUILD_CACHE"/* 2>/dev/null || true
+          df -h /
+
+      - name: Build x64 bootstrap theories
+        id: build
+        env:
+          HOLBUILD_CACHE_TRACE: '1'
+        run: |
+          set -o pipefail
+          # Leave 30 of the job's 355 minutes for saving the cache.
+          budget=$(( JOB_START + 325 * 60 - $(date +%s) ))
+          echo "build time budget: ${budget}s"
+          test "$budget" -gt 600
+          start=$(date +%s)
+          status=0
+          timeout --kill-after=60 "$budget" \
+            holbuild --cooperate-dir "$RUNNER_TEMP/cooperate" --verbose -j"$(nproc)" --max-heap 12000 \
+              build x64BootstrapTheory x64BootstrapProofTheory \
+            2>&1 | tee "$RUNNER_TEMP/trial/build.log" || status=$?
+          echo "build exit: $status, seconds: $(( $(date +%s) - start ))"
+          if [ -n "$(ls -A .holbuild/dep 2>/dev/null)" ]; then
+            echo "has-cache=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+
+      - name: Resource summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/sampler.pid" ]; then kill "$(cat "$RUNNER_TEMP/sampler.pid")" || true; fi
+          samples="$RUNNER_TEMP/trial/samples.tsv"
+          if [ -s "$samples" ]; then
+            echo "min MemAvailable (kB): $(cut -s -f2 "$samples" | sort -n | head -1)"
+            echo "max used (MiB): $(cut -s -f3 "$samples" | sort -n | tail -1)"
+            echo "max disk used: $(cut -s -f4 "$samples" | sort -n | tail -1)"
+          fi
+          sudo dmesg | grep -i -E 'out of memory|oom' || echo "no OOM in dmesg"
+          du -sh .holbuild .holbuild/* "$HOLBUILD_CACHE"/* 2>/dev/null || true
+          df -h /
+
+      - name: Save build cache
+        if: always() && steps.pins.outputs.build-prefix != '' && steps.build.outputs.has-cache == 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.pins.outputs.build-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .holbuild/obj
+            .holbuild/packages
+            .holbuild/dep
+            .holbuild/plan
+            .holbuild/extra-outputs
+            compiler/bootstrap/compilation/x64/cake.S
+            compiler/bootstrap/compilation/x64/config_enc_str.txt
+            ~/.cache/holbuild/theory-modules
+            ~/.cache/holbuild/analysis
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-logs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trial
+          retention-days: 7
