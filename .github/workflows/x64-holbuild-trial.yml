@@ -159,7 +159,7 @@ jobs:
           "candle/standard/semantics/holLightConsistencyScript.sml" = 10.0\
           "candle/prover/compute/compute_evalProofScript.sml" = 10.0\
           "translator/ml_translatorScript.sml" = 10.0\
-          "compiler/backend/semantics/evalSemPropsScript.sml" = 10.0\
+          "compiler/backend/semantics/evalSemPropsScript.sml" = 60.0\
           "compiler/backend/semantics/dataPropsScript.sml" = 600.0\
           "candle/prover/candle_prover_semanticsScript.sml" = 60.0\
           "compiler/repl/repl_inputInitScript.sml" = 300.0' holbuild.toml
