@@ -151,6 +151,8 @@ jobs:
         run: |
           sed -i '/^"semantics\/proofs\/evaluatePropsScript.sml" = /d' holbuild.toml
           sed -i '/^"compiler\/backend\/semantics\/dataPropsScript.sml" = /d' holbuild.toml
+          sed -i '/^"candle\/prover\/candle_prover_semanticsScript.sml" = /d' holbuild.toml
+          sed -i '/^"compiler\/repl\/repl_inputInitScript.sml" = /d' holbuild.toml
           sed -i '/^\[build.theory_tactic_timeouts\]$/a\
           "compiler/backend/semantics/flatSemScript.sml" = 10.0\
           "semantics/proofs/evaluatePropsScript.sml" = 120.0\
@@ -158,7 +160,9 @@ jobs:
           "candle/prover/compute/compute_evalProofScript.sml" = 10.0\
           "translator/ml_translatorScript.sml" = 10.0\
           "compiler/backend/semantics/evalSemPropsScript.sml" = 10.0\
-          "compiler/backend/semantics/dataPropsScript.sml" = 600.0' holbuild.toml
+          "compiler/backend/semantics/dataPropsScript.sml" = 600.0\
+          "candle/prover/candle_prover_semanticsScript.sml" = 60.0\
+          "compiler/repl/repl_inputInitScript.sml" = 300.0' holbuild.toml
           git diff holbuild.toml
 
       # compilerTheory records the build time, so it and everything that
