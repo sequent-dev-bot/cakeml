@@ -161,6 +161,76 @@ jobs:
           "compiler/backend/semantics/dataPropsScript.sml" = 600.0' holbuild.toml
           git diff holbuild.toml
 
+      # compilerTheory records the build time, so it and everything that
+      # depends on it rebuild in every run.  Build and save everything else
+      # first, so a lost runner keeps that progress and its logs.
+      - name: Build up to the compiler tail
+        id: frontier
+        env:
+          HOLBUILD_CACHE_TRACE: '1'
+        run: |
+          set -o pipefail
+          # Leave 30 of the job's 355 minutes for saving the cache.
+          budget=$(( JOB_START + 325 * 60 - $(date +%s) ))
+          echo "build time budget: ${budget}s"
+          test "$budget" -gt 600
+          start=$(date +%s)
+          status=0
+          timeout --kill-after=60 "$budget" \
+            holbuild --cooperate-dir "$RUNNER_TEMP/cooperate" --verbose -j1 --max-heap 12000 \
+              build candle_prover_semanticsTheory holLightConsistencyTheory printingProgTheory \
+                repl_decs_allowedTheory repl_initTheory x64_configProofTheory backend_x64_cvTheory \
+            2>&1 | tee "$RUNNER_TEMP/trial/frontier.log" || status=$?
+          echo "build exit: $status, seconds: $(( $(date +%s) - start ))"
+          if [ -n "$(ls -A .holbuild/dep 2>/dev/null)" ]; then
+            echo "has-cache=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+
+      - name: Progress summary
+        if: always() && steps.frontier.outputs.has-cache == 'true'
+        continue-on-error: true
+        run: |
+          log="$RUNNER_TEMP/trial/frontier.log"
+          {
+            date -u
+            echo "up to date: $(grep -c ' is up to date in ' "$log")"
+            echo "built: $(grep -c ' built in ' "$log")"
+            echo "failed: $(grep -c ' failed:$' "$log")"
+            samples="$RUNNER_TEMP/trial/samples.tsv"
+            echo "min MemAvailable (kB): $(cut -s -f2 "$samples" | sort -n | head -1)"
+            echo "max used (MiB): $(cut -s -f3 "$samples" | sort -n | tail -1)"
+            sudo dmesg | grep -i -E 'out of memory|oom' || echo "no OOM in dmesg"
+          } | tee "$RUNNER_TEMP/trial/progress.txt"
+
+      - name: Upload progress
+        if: always() && steps.frontier.outputs.has-cache == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-progress-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/trial
+            .holbuild/logs/current
+          retention-days: 7
+
+      - name: Save frontier cache
+        if: always() && steps.frontier.outputs.has-cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.pins.outputs.build-prefix }}${{ github.run_id }}-${{ github.run_attempt }}-frontier
+          path: |
+            .holbuild/obj
+            .holbuild/packages
+            .holbuild/dep
+            .holbuild/plan
+            .holbuild/extra-outputs
+            compiler/bootstrap/compilation/x64/cake.S
+            compiler/bootstrap/compilation/x64/config_enc_str.txt
+            ~/.cache/holbuild/theory-modules
+            ~/.cache/holbuild/analysis
+
       - name: Build x64 bootstrap theories
         id: build
         env:
@@ -174,7 +244,7 @@ jobs:
           start=$(date +%s)
           status=0
           timeout --kill-after=60 "$budget" \
-            holbuild --cooperate-dir "$RUNNER_TEMP/cooperate" --verbose -j2 --max-heap 12000 \
+            holbuild --cooperate-dir "$RUNNER_TEMP/cooperate" --verbose -j1 --max-heap 12000 \
               build x64BootstrapTheory x64BootstrapProofTheory \
             2>&1 | tee "$RUNNER_TEMP/trial/build.log" || status=$?
           echo "build exit: $status, seconds: $(( $(date +%s) - start ))"
